@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>途见 tripsee · 标记一点，发现一片</title>
+
+<!-- ============================================================
+     途见 tripsee · v0 Demo（无构建单文件）· 移动端优先
+     - CDN: Mapbox GL JS 1.13（BSD 版，非 Mapbox 样式不需 token）
+     - CDN: Tailwind CSS
+     - 手机 <768px：全屏地图 + 顶部搜索 pill + 底部抽屉 + 时间线条
+     - 平板/桌面 ≥768px：右侧栏(280px) + 底部时间线
+     - v2 拆文件时按 JS 分区注释迁移到 README 中的目录结构
+     ============================================================ -->
+
+<link href="https://cdn.jsdelivr.net/npm/mapbox-gl@1.13.3/dist/mapbox-gl.css" rel="stylesheet" />
+<script src="https://cdn.jsdelivr.net/npm/mapbox-gl@1.13.3/dist/mapbox-gl.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+
+<style>
+  :root {
+    --gold: #c8b897;          /* 星尘金 */
+    --gold-dim: #8f8263;
+    --abyss: #0b0e14;         /* 暗色底 */
+    --abyss-2: #12161f;
+    --glass: rgba(18, 22, 31, 0.62);
+    --glass-border: rgba(200, 184, 151, 0.16);
+  }
+
+  html, body { height: 100%; margin: 0; background: var(--abyss); overflow: hidden;
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; color: #e8e4da; }
+
+  /* 地图 canvas 反色滤镜 → 伪暗色底图（高德瓦片无官方暗色样式时的轻量方案） */
+  .mapboxgl-canvas { filter: invert(0.92) hue-rotate(185deg) brightness(0.86) saturate(0.55); }
+
+  /* ---- 玻璃拟态面板 ---- */
+  .glass {
+    background: var(--glass);
+    backdrop-filter: blur(18px) saturate(1.2);
+    -webkit-backdrop-filter: blur(18px) saturate(1.2);
+    border: 1px solid var(--glass-border);
+    border-radius: 24px;
+    box-shadow: 0 18px 50px rgba(0,0,0,0.55), 0 2px 8px rgba(0,0,0,0.4),
+                inset 0 1px 0 rgba(255,255,255,0.05);
+  }
+
+  /* ---- 金色大头针 ---- */
+  .pin {
+    width: 30px; height: 30px; border-radius: 50% 50% 50% 0;
+    background: radial-gradient(circle at 35% 30%, #efe3c2, var(--gold) 55%, var(--gold-dim));
+    transform: rotate(-45deg);
+    box-shadow: 0 0 18px rgba(200,184,151,0.65), 0 6px 14px rgba(0,0,0,0.5);
+    position: relative;
+  }
+  .pin::after {
+    content: ""; position: absolute; inset: 8px; border-radius: 50%;
+    background: var(--abyss); box-shadow: inset 0 0 6px rgba(200,184,151,0.6);
+  }
+
+  /* ---- 尾部渐变遮罩（右侧栏 / 底部抽屉共用） ---- */
+  .fade-tail { position: relative; }
+  .fade-tail::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 72px;
+    background: linear-gradient(to bottom, transparent, rgba(11,14,20,0.92));
+    border-radius: 0 0 24px 24px; pointer-events: none;
+  }
+
+  /* ---- 隐藏滚动条 ---- */
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+
+  /* ---- 时间线当前位置微光脉冲 ---- */
+  @keyframes pulseGlow {
+    0%, 100% { box-shadow: 0 0 6px rgba(200,184,151,0.5), 0 0 2px rgba(200,184,151,0.8); }
+    50%       { box-shadow: 0 0 18px rgba(200,184,151,0.95), 0 0 6px rgba(200,184,151,1); }
+  }
+  .pulse-dot { animation: pulseGlow 2.2s ease-in-out infinite; }
+
+  /* ---- 交通方式切换 ---- */
+  .mode-btn { transition: all .25s ease; letter-spacing: .05em; }
+  .mode-btn.active {
+    background: linear-gradient(135deg, rgba(200,184,151,0.22), rgba(200,184,151,0.08));
+    color: var(--gold); border-color: rgba(200,184,151,0.55);
+    box-shadow: 0 0 14px rgba(200,184,151,0.25);
+  }
+
+  .poi-card { transition: transform .2s ease, border-color .2s ease, background .2s ease; }
+  .poi-card:hover { transform: translateY(-2px); border-color: rgba(200,184,151,0.4);
+    background: rgba(200,184,151,0.06); }
+
+  .tl-item { transition: opacity .2s ease, border-color .2s ease; }
+  .tl-item:hover { border-color: rgba(255,120,120,0.45); }
+  .tl-item:hover .tl-del { opacity: 1; }
+  .tl-del { opacity: 0; transition: opacity .2s ease; }
+
+  .gold-text { color: var(--gold); }
+  .hairline { border-color: rgba(200,184,151,0.14); }
+
+  /* ---- iOS 无障碍：最小点击区域 44x44 ---- */
+  .touch-target { min-width: 44px; min-height: 44px; }
+
+  /* ============================================================
+     移动端布局（<768px）：抽屉 / 时间线卡片 / 底部条 / 气泡
+     桌面端（≥768px）样式由 Tailwind md: 前缀接管
+     ============================================================ */
+  #poiPanel { transition: transform .32s cubic-bezier(.22,.9,.3,1); }
+  #tripCard { transition: transform .32s cubic-bezier(.22,.9,.3,1); }
+  #pinToast { transition: opacity .25s ease, transform .25s ease; }
+
+  @media (max-width: 767px) {
+    /* POI 底部抽屉：默认隐藏（沉到屏外），.open 时滑入；圆角只留顶部 */
+    #poiPanel {
+      left: 0; right: 0; bottom: 0; height: 60vh;
+      border-radius: 24px 24px 0 0;
+      transform: translateY(100%);
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    #poiPanel.open { transform: translateY(0); }
+    #poiPanel:not(.open) { pointer-events: none; }
+
+    /* 抽屉下拉条（drag handle） */
+    #sheetHandle { touch-action: none; cursor: grab; }
+    #sheetHandle::after {
+      content: ""; display: block; width: 44px; height: 5px; margin: 8px auto 2px;
+      border-radius: 999px; background: rgba(200,184,151,0.4);
+    }
+
+    /* 底部 56px 常驻时间线条，避让底部安全区 */
+    #tripBar { bottom: calc(12px + env(safe-area-inset-bottom)); height: 56px; }
+
+    /* 行程总览卡片：80% 屏高，从顶部滑入，默认藏到屏顶外 */
+    #tripCard {
+      left: 12px; right: 12px; top: 12px; height: 80vh;
+      transform: translateY(-115%);
+    }
+    #tripCard.open { transform: translateY(0); }
+    #tripCardHandle { touch-action: none; cursor: grab; }
+    #tripCardHandle::after {
+      content: ""; display: block; width: 44px; height: 5px; margin: 6px auto 8px;
+      border-radius: 999px; background: rgba(200,184,151,0.4);
+    }
+
+    /* 大头针气泡：停在底部时间线条上方 */
+    #pinToast { bottom: calc(84px + env(safe-area-inset-bottom)); }
+  }
+
+  @media (min-width: 768px) {
+    #pinToast { bottom: 180px; }
+  }
+
+  /* ---- POI 骨架屏 ---- */
+  .sk-line { border-radius: 6px; background: rgba(232,228,218,0.10); }
+</style>
+</head>
+
+<body class="h-full w-full">
+
+  <!-- ================= App.tsx · 根布局 ================= -->
+  <div id="app" class="relative h-full w-full">
+
+    <!-- components/MapView.tsx -->
+    <div id="map" class="absolute inset-0"></div>
+
+    <!-- ===== 移动端顶栏（<768px）：搜索 pill + 交通方式图标 ===== -->
+    <header class="md:hidden absolute top-3 left-3 right-3 z-20 flex items-center gap-2">
+      <!-- components/SearchBar.tsx · 点击展开 POI 底部抽屉 -->
+      <button id="searchPill"
+        class="glass touch-target flex-1 flex items-center gap-2.5 h-11 px-4 rounded-full text-left">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#c8b897"
+             stroke-width="2.4" stroke-linecap="round" class="shrink-0">
+          <circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/>
+        </svg>
+        <span class="text-sm text-neutral-400 tracking-wide truncate">搜索目的地 · 查看周边景点</span>
+      </button>
+
+      <!-- components/RouteModeSelector.tsx · 移动端图标按钮组 -->
+      <nav id="modeSelectorM" class="flex gap-1.5">
+        <button data-mode="walking" title="步行" aria-label="步行"
+          class="mode-btn glass touch-target w-11 h-11 rounded-full text-base border hairline flex items-center justify-center">🚶</button>
+        <button data-mode="cycling" title="骑行" aria-label="骑行"
+          class="mode-btn glass touch-target w-11 h-11 rounded-full text-base border hairline text-neutral-300 flex items-center justify-center">🚴</button>
+        <button data-mode="driving" title="驾车" aria-label="驾车"
+          class="mode-btn glass touch-target w-11 h-11 rounded-full text-base border hairline text-neutral-300 flex items-center justify-center">🚗</button>
+        <button data-mode="transit" title="公交" aria-label="公交"
+          class="mode-btn glass touch-target w-11 h-11 rounded-full text-base border hairline text-neutral-300 flex items-center justify-center">🚌</button>
+      </nav>
+    </header>
+
+    <!-- ===== 桌面端顶栏（≥768px）：标题 + components/RouteModeSelector.tsx ===== -->
+    <header class="hidden md:flex absolute top-0 left-0 right-0 z-20 items-center justify-between px-6 pt-5 pointer-events-none">
+      <div class="glass pointer-events-auto flex items-center gap-3 px-6 py-3">
+        <div class="w-2.5 h-2.5 rounded-full pulse-dot" style="background:var(--gold)"></div>
+        <h1 class="text-lg tracking-[0.3em] gold-text font-semibold">途见</h1>
+        <span class="text-xs text-neutral-400 tracking-widest">tripsee · 标记一点，发现一片</span>
+      </div>
+
+      <!-- RouteModeSelector -->
+      <nav id="modeSelector" class="glass pointer-events-auto flex gap-2 px-3 py-2">
+        <button data-mode="walking"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline">步行</button>
+        <button data-mode="cycling"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline text-neutral-300">骑行</button>
+        <button data-mode="driving"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline text-neutral-300">驾车</button>
+        <button data-mode="transit"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline text-neutral-300">公交</button>
+      </nav>
+    </header>
+
+    <!-- components/PoiList.tsx · 移动端底部抽屉 / 桌面端右侧玻璃面板(280px) -->
+    <aside id="poiPanel"
+      class="absolute z-30 md:z-10 glass fade-tail flex flex-col overflow-hidden
+             md:top-24 md:bottom-44 md:right-5 md:w-[280px] md:left-auto md:pointer-events-auto">
+      <!-- 移动端下拉条（drag handle），拖拽关闭 -->
+      <div id="sheetHandle" class="md:hidden shrink-0 pt-2 pb-2.5"></div>
+      <div class="px-6 pt-2 md:pt-5 pb-3 shrink-0">
+        <h2 class="gold-text text-sm tracking-[0.25em] font-semibold">周边景点</h2>
+        <p id="poiMeta" class="text-xs text-neutral-400 mt-1 tracking-wide">搜索到的 8 个周边景点 · 5km 内</p>
+      </div>
+      <div id="poiList" class="no-scrollbar flex-1 overflow-y-auto px-4 pb-16 space-y-3"></div>
+    </aside>
+
+    <!-- components/TripPlanner.tsx + Timeline.tsx · 桌面端底部时间线 -->
+    <footer class="hidden md:block absolute z-10 left-5 right-[320px] bottom-5 glass px-6 py-4">
+      <div class="flex items-baseline justify-between mb-3">
+        <h2 class="gold-text text-sm tracking-[0.25em] font-semibold">行程时间线</h2>
+        <p id="tripSummary" class="text-xs text-neutral-400 tracking-wide">点击右侧景点「加入行程」开始规划</p>
+      </div>
+      <div id="timeline" class="no-scrollbar flex gap-4 overflow-x-auto pb-1">
+        <div id="timelineEmpty" class="text-sm text-neutral-500 py-4 tracking-wide">
+          时间线为空 · 在地图上点击任意位置移动大头针，发现新的周边
+        </div>
+      </div>
+    </footer>
+
+    <!-- components/TripBar.tsx · 移动端底部 56px 常驻时间线条，点击展开总览 -->
+    <button id="tripBar"
+      class="md:hidden absolute z-20 left-3 right-3 glass flex items-center justify-between gap-3 px-5">
+      <span class="flex items-center gap-2.5 shrink-0">
+        <span class="w-2 h-2 rounded-full pulse-dot" style="background:var(--gold)"></span>
+        <span class="gold-text text-sm tracking-[0.2em] font-semibold">行程</span>
+      </span>
+      <span id="tripSummaryM" class="flex-1 text-xs text-neutral-400 tracking-wide truncate text-left">尚未添加景点</span>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#c8b897"
+           stroke-width="2.4" stroke-linecap="round" class="shrink-0">
+        <polyline points="6 15 12 9 18 15"/>
+      </svg>
+    </button>
+
+    <!-- components/TripOverview.tsx · 移动端全屏行程总览卡片（80% 屏高，顶部滑入） -->
+    <section id="tripCard" class="md:hidden absolute z-40 glass flex flex-col overflow-hidden">
+      <div class="px-6 pt-5 pb-3 shrink-0">
+        <div class="flex items-baseline justify-between">
+          <h2 class="gold-text text-sm tracking-[0.25em] font-semibold">行程总览</h2>
+          <p id="tripTotal" class="text-xs text-neutral-400 tracking-wide">总花费 ¥0</p>
+        </div>
+        <p id="tripSummaryC" class="text-xs text-neutral-500 mt-1 tracking-wide">点击 POI 卡片「加入行程」开始规划</p>
+      </div>
+      <div id="timelineMobile" class="no-scrollbar flex-1 overflow-y-auto px-4 pb-4 space-y-3"></div>
+      <!-- 下拉关闭把手 -->
+      <div id="tripCardHandle" class="shrink-0 pt-1.5 pb-2"></div>
+    </section>
+
+    <!-- 大头针点击气泡（tooltip），2s 自动消失 -->
+    <div id="pinToast"
+      class="absolute z-50 left-1/2 -translate-x-1/2 glass px-4 py-2 rounded-full
+             text-sm gold-text tracking-wide opacity-0 pointer-events-none whitespace-nowrap"></div>
+  </div>
+
+<script>
+"use strict";
+/* ================================================================
+   services/gaode.ts —— 高德 API 封装（占位）
+   ================================================================
+   在下方填入高德 Web 服务 Key，替换 __GAODE_KEY__：
+   - 周边搜索：GET https://restapi.amap.com/v3/place/around
+       ?key=__GAODE_KEY__&location={lng},{lat}&radius=5000&types=110000
+   - 路径规划：https://restapi.amap.com/v3/direction/{walking|bike|driving|transit}
+   ================================================================ */
+const GAODE_KEY = "__GAODE_KEY__"; // TODO: replace with your Gaode Web API key
+
+/* ================================================================
+   types.ts —— 数据结构（v2 对应 TS interface）
+   Poi   { id, name, type, rating, ticket, stayMin, offset:[dlng,dlat], lng, lat, distM }
+   Stop  { poi, arriveMin, travelMin, mode, stayMin, cost }
+   ================================================================ */
+
+/* ================================================================
+   mock 数据
+   /* TODO: replace with Gaode API —— 周边搜索（place/around）
+   offset 为相对大头针中心的经纬度偏移（mock，模拟"点击新位置
+   即刷新周边"）；真实实现以 pin 坐标调高德周边搜索返回。
+   ================================================================ */
+const POI_POOL = [
+  { id:"gugong",   name:"故宫博物院",   type:"历史古迹", rating:4.9, ticket:60, stayMin:180, offset:[ 0.0000, 0.0000] },
+  { id:"tiananmen",name:"天安门广场",   type:"城市地标", rating:4.8, ticket:0,  stayMin:60,  offset:[ 0.0012,-0.0065] },
+  { id:"jingshan", name:"景山公园",     type:"公园",     rating:4.7, ticket:2,  stayMin:90,  offset:[-0.0020, 0.0058] },
+  { id:"beihai",   name:"北海公园",     type:"公园",     rating:4.6, ticket:10, stayMin:120, offset:[-0.0140, 0.0062] },
+  { id:"wangfujing",name:"王府井大街",  type:"商圈",     rating:4.5, ticket:0,  stayMin:90,  offset:[ 0.0128,-0.0010] },
+  { id:"nanluogu", name:"南锣鼓巷",     type:"特色街区", rating:4.6, ticket:0,  stayMin:120, offset:[-0.0042, 0.0178] },
+  { id:"shichahai",name:"什刹海",       type:"湖泊景区", rating:4.7, ticket:0,  stayMin:100, offset:[-0.0205, 0.0148] },
+  { id:"guobo",    name:"国家博物馆",   type:"博物馆",   rating:4.8, ticket:0,  stayMin:150, offset:[-0.0068,-0.0052] },
+];
+
+/* TODO: replace with Gaode API —— 路径规划返回真实里程/耗时
+   demo 用平均速度 + 直线距离 × 绕行系数估算 */
+const MODES = {
+  walking: { label:"步行", kmh:4.5,  detour:1.25, costPerKm:0 },
+  cycling: { label:"骑行", kmh:14,   detour:1.2,  costPerKm:0 },
+  driving: { label:"驾车", kmh:28,   detour:1.35, costPerKm:1.6 },  // 油费+停车估算
+  transit: { label:"公交", kmh:18,   detour:1.4,  costPerKm:0.5 },  // 票价粗略估算
+};
+
+const START_HOUR = 9; // 每日行程从 09:00 开始
+
+/* ================================================================
+   store.ts —— 行程状态（v2 替换为 Zustand store，接口保持一致）
+   ================================================================ */
+const store = {
+  pin: { lng: 116.397, lat: 39.918 }, // 北京故宫
+  mode: "walking",
+  stops: [],            // Stop[]，顺序即行程顺序
+  listeners: [],
+  emit()   { this.listeners.forEach(fn => fn()); persistTrip(); },
+  on(fn)   { this.listeners.push(fn); },
+};
+
+/* ================================================================
+   db.ts —— 持久化（demo 用 localStorage）
+   v2 迁移 Dexie.js：在 db.ts 初始化时读取 localStorage
+   `tripsee.trip.v1`，批量 import 到 IndexedDB 表 `trips`，
+   成功后 localStorage.removeItem(KEY)。数据结构保持不变。
+   ================================================================ */
+const LS_KEY = "tripsee.trip.v1";
+function persistTrip() {
+  localStorage.setItem(LS_KEY, JSON.stringify({ pin: store.pin, mode: store.mode, stops: store.stops }));
+}
+function restoreTrip() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (data.pin) store.pin = data.pin;
+    if (data.mode && MODES[data.mode]) store.mode = data.mode;
+    if (Array.isArray(data.stops)) store.stops = data.stops;
+  } catch (e) { /* 损坏数据直接忽略 */ }
+}
+
+/* ================================================================
+   utils · 时间与地理（v2 用 Day.js 替换时间格式化）
+   ================================================================ */
+function haversineM(a, b) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad, dLng = (b.lng - a.lng) * rad;
+  const s = Math.sin(dLat/2)**2 + Math.cos(a.lat*rad)*Math.cos(b.lat*rad)*Math.sin(dLng/2)**2;
+  return 2 * R * Math.asin(Math.sqrt(s));
+}
+function fmtDist(m) { return m < 1000 ? `${Math.round(m)}m` : `${(m/1000).toFixed(1)}km`; }
+function fmtTime(minOfDay) {
+  const h = Math.floor(minOfDay / 60), m = Math.round(minOfDay % 60);
+  return `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}`;
+}
+
+/* ================================================================
+   components/MapView.tsx —— 地图渲染 + 金色大头针
+   底图：高德瓦片（国内无偏移）。Mapbox GL 1.13 自定义 raster
+   样式无需 token；v2 正式版仍走此方案，仅需替换瓦片 URL。
+   ================================================================ */
+const map = new mapboxgl.Map({
+  container: "map",
+  style: {
+    version: 8,
+    sources: {
+      gaode: {
+        type: "raster",
+        tiles: [
+          "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
+          "https://webrd02.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
+          "https://webrd03.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
+          "https://webrd04.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}",
+        ],
+        tileSize: 256,
+        attribution: "© 高德地图 AutoNavi",
+      },
+    },
+    layers: [{ id: "gaode", type: "raster", source: "gaode" }],
+  },
+  center: [store.pin.lng, store.pin.lat],
+  zoom: 13.5,
+  attributionControl: true,
+});
+
+const pinEl = document.createElement("div");
+pinEl.className = "pin";
+const pinMarker = new mapboxgl.Marker({ element: pinEl, anchor: "bottom" })
+  .setLngLat([store.pin.lng, store.pin.lat])
+  .addTo(map);
+
+/* 大头针点击：不移动地图中心/大头针，底部弹出气泡显示最近 POI，2s 自动消失 */
+pinEl.addEventListener("click", (e) => {
+  e.stopPropagation(); // 阻止冒泡到地图，避免误触发"点击地图移动大头针"
+  const nearest = currentPois()[0];
+  showPinToast(`已选择：${nearest ? nearest.name : "当前位置"}`);
+});
+pinEl.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
+
+let toastTimer = null;
+function showPinToast(text) {
+  const toast = document.getElementById("pinToast");
+  toast.textContent = text;
+  toast.style.opacity = "1";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.style.opacity = "0"; }, 2000);
+}
+
+map.on("click", (e) => {
+  store.pin = { lng: +e.lngLat.lng.toFixed(6), lat: +e.lngLat.lat.toFixed(6) };
+  pinMarker.setLngLat([store.pin.lng, store.pin.lat]);
+  persistTrip();
+  renderPoiSkeleton();               // 骨架屏：短暂显示 3 个占位卡片
+  setTimeout(() => store.emit(), 380);
+});
+
+/* ================================================================
+   components/PoiList.tsx —— 周边景点卡片列表
+   ================================================================ */
+/* TODO: replace with Gaode API —— 真实版按 pin 调周边搜索，
+   此处用 POI_POOL 偏移量绕 pin 生成，并重算直线距离 */
+function currentPois() {
+  return POI_POOL
+    .map(p => {
+      const lng = store.pin.lng + p.offset[0];
+      const lat = store.pin.lat + p.offset[1];
+      return { ...p, lng, lat, distM: haversineM(store.pin, { lng, lat }) };
+    })
+    .sort((a, b) => a.distM - b.distM)
+    .slice(0, 8);
+}
+
+/* 骨架屏：3 个灰色占位卡片 */
+function renderPoiSkeleton() {
+  const list = document.getElementById("poiList");
+  list.innerHTML = "";
+  for (let i = 0; i < 3; i++) {
+    const d = document.createElement("div");
+    d.className = "rounded-2xl border hairline px-5 py-4 animate-pulse";
+    d.innerHTML = `
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex-1">
+          <div class="sk-line h-4 w-2/3"></div>
+          <div class="mt-3 sk-line h-3 w-1/2"></div>
+        </div>
+        <div class="sk-line h-7 w-16 !rounded-full shrink-0"></div>
+      </div>`;
+    list.appendChild(d);
+  }
+}
+
+function renderPoiList() {
+  const list = document.getElementById("poiList");
+  const inTrip = new Set(store.stops.map(s => s.poi.id));
+  list.innerHTML = "";
+  currentPois().forEach(p => {
+    const added = inTrip.has(p.id);
+    const card = document.createElement("div");
+    card.className = "poi-card rounded-2xl border hairline px-5 py-4";
+    card.innerHTML = `
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <div class="text-[15px] font-medium tracking-wide truncate">${p.name}</div>
+          <div class="mt-1.5 flex items-center gap-2 text-xs text-neutral-400 tracking-wide">
+            <span class="px-2 py-0.5 rounded-full border hairline">${p.type}</span>
+            <span>${fmtDist(p.distM)}</span>
+            <span class="gold-text">★ ${p.rating.toFixed(1)}</span>
+          </div>
+        </div>
+        <button data-id="${p.id}" ${added ? "disabled" : ""}
+          class="touch-target shrink-0 text-xs px-3.5 rounded-full border tracking-wider transition-all
+            ${added
+              ? "border-transparent text-neutral-500 cursor-default"
+              : "mode-btn border-[rgba(200,184,151,0.4)] gold-text hover:bg-[rgba(200,184,151,0.12)]"}">
+          ${added ? "已加入" : "加入行程"}
+        </button>
+      </div>`;
+    if (!added) {
+      card.querySelector("button").addEventListener("click", () => addStop(p));
+    }
+    list.appendChild(card);
+  });
+}
+
+/* ================================================================
+   components/TripPlanner.tsx —— 行程编排 + 时间线计算
+   ================================================================ */
+function addStop(poi) {
+  store.stops.push({ poi });
+  store.emit();
+}
+function removeStop(idx) {
+  store.stops.splice(idx, 1);
+  store.emit();
+}
+
+/* 自动排时间线：上一站位置 → 本站，按当前交通方式估算 */
+function computeTimeline() {
+  let clock = START_HOUR * 60;
+  let prev = store.pin;
+  const m = MODES[store.mode];
+  return store.stops.map(s => {
+    const distM = haversineM(prev, s.poi) * m.detour;
+    const travelMin = (distM / 1000) / m.kmh * 60;
+    clock += travelMin;
+    const item = {
+      ...s,
+      arriveMin: clock,
+      travelMin,
+      mode: m.label,
+      cost: +(s.poi.ticket + (distM / 1000) * m.costPerKm).toFixed(1),
+    };
+    clock += s.poi.stayMin;
+    prev = s.poi;
+    return item;
+  });
+}
+
+/* ================================================================
+   components/Timeline.tsx —— 时间线渲染
+   桌面端：底部横向卡片（#timeline）
+   移动端：总览卡片内纵向列表（#timelineMobile）+ 常驻条摘要
+   ================================================================ */
+function buildTlItem(it, idx, vertical) {
+  const el = document.createElement("div");
+  el.className = vertical
+    ? "tl-item w-full rounded-2xl border hairline px-5 py-4 cursor-pointer"
+    : "tl-item shrink-0 w-[220px] rounded-2xl border hairline px-5 py-4 cursor-pointer";
+  el.title = "点击删除此站";
+  el.innerHTML = `
+    <div class="flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full ${idx === 0 ? "pulse-dot" : ""}" style="background:var(--gold)"></span>
+        <span class="gold-text text-sm font-semibold tracking-widest">${fmtTime(it.arriveMin)}</span>
+      </div>
+      <span class="tl-del text-xs text-red-300 tracking-wider">删除</span>
+    </div>
+    <div class="mt-2 text-[15px] font-medium tracking-wide truncate">${it.poi.name}</div>
+    <div class="mt-2 grid grid-cols-3 gap-1 text-xs text-neutral-400 tracking-wide">
+      <span>${it.mode} ${Math.round(it.travelMin)}′</span>
+      <span>停留 ${it.poi.stayMin}′</span>
+      <span class="gold-text">¥${it.cost}</span>
+    </div>`;
+  el.addEventListener("click", () => removeStop(idx));
+  return el;
+}
+
+function renderTimeline() {
+  const wrap = document.getElementById("timeline");
+  const empty = document.getElementById("timelineEmpty");
+  const summary = document.getElementById("tripSummary");
+  const summaryM = document.getElementById("tripSummaryM");   // 移动端常驻条
+  const summaryC = document.getElementById("tripSummaryC");   // 移动端总览卡片
+  const totalEl  = document.getElementById("tripTotal");
+  const wrapM    = document.getElementById("timelineMobile");
+  const items = computeTimeline();
+
+  wrap.querySelectorAll(".tl-item").forEach(n => n.remove());
+  wrapM.innerHTML = "";
+
+  if (items.length === 0) {
+    empty.style.display = "";
+    summary.textContent = "点击右侧景点「加入行程」开始规划";
+    summaryM.textContent = "尚未添加景点";
+    summaryC.textContent = "点击 POI 卡片「加入行程」开始规划";
+    totalEl.textContent = "总花费 ¥0";
+    wrapM.innerHTML = `<div class="text-sm text-neutral-500 py-8 text-center tracking-wide">
+      时间线为空 · 点击地图移动大头针，发现周边景点</div>`;
+    return;
+  }
+  empty.style.display = "none";
+
+  const endMin = items[items.length - 1].arriveMin + items[items.length - 1].poi.stayMin;
+  const totalCost = items.reduce((sum, i) => sum + i.cost, 0).toFixed(1);
+  const summaryText =
+    `${items.length} 站 · ${fmtTime(items[0].arriveMin)} → ${fmtTime(endMin)} · 预计花费 ¥${totalCost}`;
+  summary.textContent = summaryText;
+  summaryM.textContent = `${items.length} 站 · ¥${totalCost}`;
+  summaryC.textContent = `${items.length} 站 · ${fmtTime(items[0].arriveMin)} → ${fmtTime(endMin)}`;
+  totalEl.textContent = `总花费 ¥${totalCost}`;
+
+  items.forEach((it, idx) => {
+    wrap.appendChild(buildTlItem(it, idx, false));
+    wrapM.appendChild(buildTlItem(it, idx, true));
+  });
+}
+
+/* ================================================================
+   components/RouteModeSelector.tsx —— 交通方式切换
+   桌面端文字按钮 + 移动端图标按钮共用 [data-mode]，事件委托同步
+   ================================================================ */
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-mode]");
+  if (!btn) return;
+  store.mode = btn.dataset.mode;
+  syncModeUI();
+  store.emit();
+});
+function syncModeUI() {
+  document.querySelectorAll("[data-mode]").forEach(b => {
+    const active = b.dataset.mode === store.mode;
+    b.classList.toggle("active", active);
+    b.classList.toggle("text-neutral-300", !active);
+  });
+}
+
+/* ================================================================
+   components/BottomSheet.tsx —— 移动端 POI 底部抽屉
+   搜索 pill 点击展开；下拉条拖拽关闭。地图在抽屉下层，
+   地图拖拽/缩放不会触发抽屉（抽屉只响应自身把手的手势）。
+   ================================================================ */
+const poiPanel = document.getElementById("poiPanel");
+const sheetHandle = document.getElementById("sheetHandle");
+
+function setSheet(open) {
+  poiPanel.classList.toggle("open", open);
+}
+document.getElementById("searchPill").addEventListener("click", () => setSheet(true));
+
+/* 把手拖拽：跟随手指下移，超过阈值关闭，否则回弹 */
+(function bindSheetDrag() {
+  let startY = null;
+  sheetHandle.addEventListener("pointerdown", (e) => {
+    startY = e.clientY;
+    sheetHandle.setPointerCapture(e.pointerId);
+    poiPanel.style.transition = "none";
+  });
+  sheetHandle.addEventListener("pointermove", (e) => {
+    if (startY === null) return;
+    const dy = Math.max(0, e.clientY - startY);
+    poiPanel.style.transform = `translateY(${dy}px)`;
+  });
+  const end = (e) => {
+    if (startY === null) return;
+    const dy = e.clientY - startY;
+    startY = null;
+    poiPanel.style.transition = "";
+    poiPanel.style.transform = "";
+    if (dy > 80) setSheet(false);
+  };
+  sheetHandle.addEventListener("pointerup", end);
+  sheetHandle.addEventListener("pointercancel", end);
+})();
+
+/* ================================================================
+   components/TripOverview.tsx —— 移动端行程总览卡片
+   底部常驻条点击展开（从顶部滑入）；把手下拉关闭。
+   ================================================================ */
+const tripCard = document.getElementById("tripCard");
+const tripCardHandle = document.getElementById("tripCardHandle");
+
+document.getElementById("tripBar").addEventListener("click", () => {
+  tripCard.classList.add("open");
+});
+
+(function bindTripCardDrag() {
+  let startY = null;
+  tripCardHandle.addEventListener("pointerdown", (e) => {
+    startY = e.clientY;
+    tripCardHandle.setPointerCapture(e.pointerId);
+    tripCard.style.transition = "none";
+  });
+  tripCardHandle.addEventListener("pointermove", (e) => {
+    if (startY === null) return;
+    const dy = Math.max(0, e.clientY - startY);
+    tripCard.style.transform = `translateY(${dy}px)`;
+  });
+  const end = (e) => {
+    if (startY === null) return;
+    const dy = e.clientY - startY;
+    startY = null;
+    tripCard.style.transition = "";
+    tripCard.style.transform = "";
+    if (dy > 60) tripCard.classList.remove("open"); // 下拉关闭
+  };
+  tripCardHandle.addEventListener("pointerup", end);
+  tripCardHandle.addEventListener("pointercancel", end);
+})();
+
+/* ================================================================
+   main.tsx —— 启动
+   ================================================================ */
+restoreTrip();
+syncModeUI();
+pinMarker.setLngLat([store.pin.lng, store.pin.lat]);
+map.setCenter([store.pin.lng, store.pin.lat]);
+
+store.on(() => { renderPoiList(); renderTimeline(); });
+renderPoiList();
+renderTimeline();
+</script>
+</body>
+</html>
