@@ -443,10 +443,12 @@ const pinMarker = new mapboxgl.Marker({ element: pinEl, anchor: "bottom", dragga
    ================================================================ */
 let longPressTimer = null;
 let dragging = false;
+let pinActive = false; // 只在大头针交互中响应 move/up
 
 pinEl.addEventListener("pointerdown", (e) => {
   e.stopPropagation();
   e.preventDefault();
+  pinActive = true;
   longPressTimer = setTimeout(() => {
     dragging = true;
     pinEl.classList.add("dragging");
@@ -460,16 +462,21 @@ document.addEventListener("pointermove", (e) => {
 });
 
 document.addEventListener("pointerup", (e) => {
+  if (!pinActive) return; // 非大头针交互，不理
+  pinActive = false;
   clearTimeout(longPressTimer);
+
   if (!dragging) {
+    // 短点：显示气泡
     showPinToast(`已选择：${(currentPois()[0] || {}).name || "当前位置"}`);
     return;
   }
+
   dragging = false;
   pinEl.classList.remove("dragging");
-  const ll = map.unproject([e.clientX, e.clientY]);
+  // 用大头针当前实际坐标，不用 pointer clientX/Y
+  const ll = pinMarker.getLngLat();
   store.pin = { lng: +ll.lng.toFixed(6), lat: +ll.lat.toFixed(6) };
-  pinMarker.setLngLat([store.pin.lng, store.pin.lat]);
   persistTrip();
   renderPoiSkeleton();
   setTimeout(() => store.emit(), 380);
