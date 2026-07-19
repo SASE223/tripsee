@@ -162,8 +162,21 @@
     <!-- components/MapView.tsx -->
     <div id="map" class="absolute inset-0"></div>
 
-    <!-- ===== 移动端顶栏（<768px）：搜索 pill + 交通方式图标 ===== -->
+    <!-- ===== 移动端顶栏（<768px）：定位 + 搜索 pill + 交通方式图标 ===== -->
     <header class="md:hidden absolute top-3 left-3 right-3 z-20 flex items-center gap-2">
+      <!-- 自动定位按钮 -->
+      <button id="locateBtn" title="定位当前位置" aria-label="定位当前位置"
+        class="glass touch-target w-11 h-11 rounded-full flex items-center justify-center shrink-0
+               active:scale-90 transition-transform duration-200">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#c8b897"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <line x1="12" y1="2" x2="12" y2="6"/>
+          <line x1="12" y1="18" x2="12" y2="22"/>
+          <line x1="2" y1="12" x2="6" y2="12"/>
+          <line x1="18" y1="12" x2="22" y2="12"/>
+        </svg>
+      </button>
       <!-- components/SearchBar.tsx · 点击展开 POI 底部抽屉 -->
       <button id="searchPill"
         class="glass touch-target flex-1 flex items-center gap-2.5 h-11 px-4 rounded-full text-left">
@@ -187,7 +200,7 @@
       </nav>
     </header>
 
-    <!-- ===== 桌面端顶栏（≥768px）：标题 + components/RouteModeSelector.tsx ===== -->
+    <!-- ===== 桌面端顶栏（≥768px）：标题 + 定位 + components/RouteModeSelector.tsx ===== -->
     <header class="hidden md:flex absolute top-0 left-0 right-0 z-20 items-center justify-between px-6 pt-5 pointer-events-none">
       <div class="glass pointer-events-auto flex items-center gap-3 px-6 py-3">
         <div class="w-2.5 h-2.5 rounded-full pulse-dot" style="background:var(--gold)"></div>
@@ -195,13 +208,29 @@
         <span class="text-xs text-neutral-400 tracking-widest">tripsee · 标记一点，发现一片</span>
       </div>
 
-      <!-- RouteModeSelector -->
-      <nav id="modeSelector" class="glass pointer-events-auto flex gap-2 px-3 py-2">
-        <button data-mode="walking"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline">步行</button>
-        <button data-mode="cycling"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline text-neutral-300">骑行</button>
-        <button data-mode="driving"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline text-neutral-300">驾车</button>
-        <button data-mode="transit"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline text-neutral-300">公交</button>
-      </nav>
+      <div class="pointer-events-auto flex items-center gap-3">
+        <!-- 自动定位按钮（桌面端） -->
+        <button id="locateBtnD" title="定位当前位置" aria-label="定位当前位置"
+          class="glass touch-target w-11 h-11 rounded-full flex items-center justify-center
+                 hover:border-[rgba(200,184,151,0.5)] transition-all duration-200">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#c8b897"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <line x1="12" y1="2" x2="12" y2="6"/>
+            <line x1="12" y1="18" x2="12" y2="22"/>
+            <line x1="2" y1="12" x2="6" y2="12"/>
+            <line x1="18" y1="12" x2="22" y2="12"/>
+          </svg>
+        </button>
+
+        <!-- RouteModeSelector -->
+        <nav id="modeSelector" class="glass pointer-events-auto flex gap-2 px-3 py-2">
+          <button data-mode="walking"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline">步行</button>
+          <button data-mode="cycling"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline text-neutral-300">骑行</button>
+          <button data-mode="driving"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline text-neutral-300">驾车</button>
+          <button data-mode="transit"  class="mode-btn touch-target px-4 rounded-full text-sm border hairline text-neutral-300">公交</button>
+        </nav>
+      </div>
     </header>
 
     <!-- components/PoiList.tsx · 移动端底部抽屉 / 桌面端右侧玻璃面板(280px) -->
@@ -409,6 +438,45 @@ function showPinToast(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toast.style.opacity = "0"; }, 2000);
 }
+
+/* ================================================================
+   Geolocation · 自动定位（浏览器原生 API，需 HTTPS）
+   ================================================================ */
+function locateUser() {
+  if (!navigator.geolocation) {
+    showPinToast("浏览器不支持定位");
+    return;
+  }
+  const svg = document.querySelector("#locateBtn svg");
+  const svgD = document.querySelector("#locateBtnD svg");
+  if (svg) svg.classList.add("animate-spin");
+  if (svgD) svgD.classList.add("animate-spin");
+
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const { longitude, latitude } = pos.coords;
+      store.pin = { lng: +longitude.toFixed(6), lat: +latitude.toFixed(6) };
+      pinMarker.setLngLat([store.pin.lng, store.pin.lat]);
+      map.flyTo({ center: [store.pin.lng, store.pin.lat], zoom: 15, duration: 1200 });
+      persistTrip();
+      renderPoiSkeleton();
+      setTimeout(() => store.emit(), 380);
+      showPinToast("已定位到当前位置");
+      if (svg) svg.classList.remove("animate-spin");
+      if (svgD) svgD.classList.remove("animate-spin");
+    },
+    (err) => {
+      if (svg) svg.classList.remove("animate-spin");
+      if (svgD) svgD.classList.remove("animate-spin");
+      if (err.code === 1) showPinToast("定位被拒绝，请在浏览器设置中允许");
+      else showPinToast("定位失败，请检查网络");
+    },
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+  );
+}
+
+document.getElementById("locateBtn")?.addEventListener("click", locateUser);
+document.getElementById("locateBtnD")?.addEventListener("click", locateUser);
 
 map.on("click", (e) => {
   store.pin = { lng: +e.lngLat.lng.toFixed(6), lat: +e.lngLat.lat.toFixed(6) };
