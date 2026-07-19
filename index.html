@@ -58,6 +58,21 @@
     background: var(--abyss); box-shadow: inset 0 0 6px rgba(200,184,151,0.6);
   }
 
+  /* 液态玻璃果冻动画 · 长按大头针激活 */
+  @keyframes jelly {
+    0%   { transform: rotate(-45deg) scale(1); }
+    25%  { transform: rotate(-42deg) scale(1.14); }
+    50%  { transform: rotate(-48deg) scale(0.92); }
+    75%  { transform: rotate(-44deg) scale(1.05); }
+    100% { transform: rotate(-45deg) scale(1); }
+  }
+  .pin.dragging {
+    animation: jelly 0.45s cubic-bezier(.25,.8,.25,1.3);
+    filter: drop-shadow(0 0 18px rgba(232,220,200,0.75))
+            drop-shadow(0 0 36px rgba(200,184,151,0.35));
+    cursor: grabbing;
+  }
+
   /* ---- 尾部渐变遮罩（右侧栏 / 底部抽屉共用） ---- */
   .fade-tail { position: relative; }
   .fade-tail::after {
@@ -418,16 +433,49 @@ const map = new mapboxgl.Map({
 
 const pinEl = document.createElement("div");
 pinEl.className = "pin";
-const pinMarker = new mapboxgl.Marker({ element: pinEl, anchor: "bottom" })
+const pinMarker = new mapboxgl.Marker({ element: pinEl, anchor: "bottom", draggable: false })
   .setLngLat([store.pin.lng, store.pin.lat])
   .addTo(map);
 
-/* 大头针点击：不移动地图中心/大头针，底部弹出气泡显示最近 POI，2s 自动消失 */
-pinEl.addEventListener("click", (e) => {
-  e.stopPropagation(); // 阻止冒泡到地图，避免误触发"点击地图移动大头针"
-  const nearest = currentPois()[0];
-  showPinToast(`已选择：${nearest ? nearest.name : "当前位置"}`);
+/* ================================================================
+   Pin 长按拖动 · 200ms 激活 + 液态玻璃果冻反馈
+   短点=气泡，长按=拖动大头针。点击地图不会移动大头针。
+   ================================================================ */
+let longPressTimer = null;
+let dragging = false;
+
+pinEl.addEventListener("pointerdown", (e) => {
+  e.stopPropagation();
+  e.preventDefault();
+  longPressTimer = setTimeout(() => {
+    dragging = true;
+    pinEl.classList.add("dragging");
+    if (navigator.vibrate) navigator.vibrate(10);
+  }, 200);
 });
+
+document.addEventListener("pointermove", (e) => {
+  if (!dragging) return;
+  pinMarker.setLngLat(map.unproject([e.clientX, e.clientY]));
+});
+
+document.addEventListener("pointerup", (e) => {
+  clearTimeout(longPressTimer);
+  if (!dragging) {
+    showPinToast(`已选择：${(currentPois()[0] || {}).name || "当前位置"}`);
+    return;
+  }
+  dragging = false;
+  pinEl.classList.remove("dragging");
+  const ll = map.unproject([e.clientX, e.clientY]);
+  store.pin = { lng: +ll.lng.toFixed(6), lat: +ll.lat.toFixed(6) };
+  pinMarker.setLngLat([store.pin.lng, store.pin.lat]);
+  persistTrip();
+  renderPoiSkeleton();
+  setTimeout(() => store.emit(), 380);
+  showPinToast("已移动到新位置");
+});
+
 pinEl.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
 
 let toastTimer = null;
@@ -478,13 +526,7 @@ function locateUser() {
 document.getElementById("locateBtn")?.addEventListener("click", locateUser);
 document.getElementById("locateBtnD")?.addEventListener("click", locateUser);
 
-map.on("click", (e) => {
-  store.pin = { lng: +e.lngLat.lng.toFixed(6), lat: +e.lngLat.lat.toFixed(6) };
-  pinMarker.setLngLat([store.pin.lng, store.pin.lat]);
-  persistTrip();
-  renderPoiSkeleton();               // 骨架屏：短暂显示 3 个占位卡片
-  setTimeout(() => store.emit(), 380);
-});
+/* map.on("click") 已移除 —— 点击地图不再移动大头针，只能长按大头针拖动 */
 
 /* ================================================================
    components/PoiList.tsx —— 周边景点卡片列表
